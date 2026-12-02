@@ -651,26 +651,82 @@ class SeedrApi {
   }
 
   // ─── URL Shortener (unrelated to Seedr auth, unchanged) ────────────────────
-  Future<String> shortUrl(String url) async {
-    if (_shortUrlCache.containsKey(url)) return _shortUrlCache[url]!;
-    return _request(() async {
-      final r = await _dio.get(
-        'https://tinyurl.com/api-create.php?url=${Uri.encodeComponent(url)}',
-        options: Options(
-          followRedirects: false,
-          sendTimeout: const Duration(seconds: 8),
-          receiveTimeout: const Duration(seconds: 8),
-          validateStatus: (s) => s != null && s < 500,
-        ),
-      );
-      if (r.statusCode == 200 && r.data is String) {
-        final s = (r.data as String).trim();
-        if (s.startsWith('http') && s.length < url.length) {
-          _shortUrlCache[url] = s;
-          return s;
-        }
-      }
-      throw Exception('Couldn\'t shorten that link right now.');
-    });
+  
+Future<String> shortUrl(String url) async {
+  if (_shortUrlCache.containsKey(url)) {
+    return _shortUrlCache[url]!;
   }
+
+  return _request(() async {
+    final options = Options(
+      responseType: ResponseType.plain,
+      sendTimeout: const Duration(seconds: 8),
+      receiveTimeout: const Duration(seconds: 8),
+    );
+
+    final services = <Future<String?> Function()>[
+      // 1. is.gd
+      () async {
+        final response = await _dio.get<String>(
+          'https://is.gd/create.php',
+          queryParameters: {
+            'format': 'simple',
+            'url': url,
+          },
+          options: options,
+        );
+        return response.data?.trim();
+      },
+
+      // 2. v.gd
+      () async {
+        final response = await _dio.get<String>(
+          'https://v.gd/create.php',
+          queryParameters: {
+            'format': 'simple',
+            'url': url,
+          },
+          options: options,
+        );
+        return response.data?.trim();
+      },
+
+      // 3. da.gd
+      () async {
+        final response = await _dio.get<String>(
+          'https://da.gd/s',
+          queryParameters: {
+            'url': url,
+          },
+          options: options,
+        );
+        return response.data?.trim();
+      },
+    ];
+
+    for (final service in services) {
+      try {
+        final shortened = await service();
+
+        if (shortened == null || shortened.isEmpty) continue;
+
+        final uri = Uri.tryParse(shortened);
+
+        if (uri != null &&
+            (uri.scheme == 'https' || uri.scheme == 'http') &&
+            uri.host.isNotEmpty &&
+            shortened.length < url.length) {
+          _shortUrlCache[url] = shortened;
+          return shortened;
+        }
+      } catch (_) {
+        // Continue with the next service.
+      }
+    }
+
+    throw Exception(
+      'Couldn\'t shorten that link right now. Please try again.',
+    );
+  });
+}
 }
